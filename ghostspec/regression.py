@@ -20,7 +20,7 @@ from ghostspec.contracts import check_compatibility
 def test_compatibility():
     data = json.loads(Path(__file__).with_name("case.json").read_text(encoding="utf-8"))
     rule = data["rule"]
-    reason = check_compatibility(rule, data["response"][data["field"]])
+    reason = check_compatibility(rule, data["response"].get(data["field"]))
     assert reason is None, f"GhostSpec compatibility failure ({rule}): {reason}"
 """
 
@@ -33,10 +33,11 @@ def run_regression(
     *,
     timeout: float = 15,
     artifact_dir: Path | None = None,
+    allow_missing_field: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     validate_response(response, schema)
     rule = MigrationRule(rule) if rule == MigrationRule.OFFSET_COMPATIBLE else Rule(rule)
-    if not isinstance(response, dict) or not isinstance(field, str) or field not in response:
+    if not isinstance(response, dict) or not isinstance(field, str) or (field not in response and not allow_missing_field):
         raise ValueError("Expected a field present in the response.")
     data = json.dumps({"response": response, "rule": rule.value, "field": field}, allow_nan=False)
 

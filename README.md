@@ -60,6 +60,7 @@ Copy [`.env.example`](.env.example) to a local `.env` if you do not already have
 | `ghostspec diff` | Show the response diff and schema validation |
 | `ghostspec reproduce` | Run the legacy parser against both fixtures locally |
 | `ghostspec seed` | Populate the synthetic Hindsight banks |
+| `ghostspec ingest --history PATH --bank NAME` | Add or replace incident records in a custom Hindsight bank |
 | `ghostspec memory --stage 20` | Inspect recalled evidence |
 | `ghostspec check --stage 20` | Run evidence-backed checks and retain pytest artifacts in `.ghostspec/` |
 | `ghostspec demo` | Run stages 1, 5, and 20 in order |
@@ -68,6 +69,29 @@ Copy [`.env.example`](.env.example) to a local `.env` if you do not already have
 | `ghostspec --help` | Show all commands |
 
 Both stage options accept `1`, `5`, or `20`.
+
+## Custom API inputs
+
+Supply `--before`, `--after`, `--schema`, `--history`, `--endpoint`, and `--bank` together on `ghostspec check`. Use a custom bank name and an endpoint that matches the history exactly. The RiverPay `check --stage`, `demo` and `band` commands use the bundled fixtures as before.
+
+The [fictional orders API](examples/orders-api/) includes a schema that allows `order_reference` to be null. Run these commands in PowerShell after setting up [the providers](#provider-setup). Each evaluation uses a fresh bank, then both checks use that same bank in separate CLI processes.
+
+```powershell
+$bank = "orders-$([guid]::NewGuid().ToString('N').Substring(0, 12))"
+$checkArgs = @('check', '--bank', $bank, '--endpoint', 'GET /v1/orders/{order_id}',
+  '--before', 'examples/orders-api/before.json', '--after', 'examples/orders-api/after.json',
+  '--schema', 'examples/orders-api/schema.json', '--history', 'examples/orders-api/history.jsonl')
+ghostspec ingest --bank $bank --history examples/orders-api/complaint.jsonl
+ghostspec @checkArgs
+ghostspec ingest --bank $bank --history examples/orders-api/history.jsonl
+ghostspec @checkArgs
+```
+
+The first check warns about the unconfirmed complaint (`ORD-101`). The second recalls confirmed incident `ORD-102` for HarborDesk Fulfillment v1.8, runs a `NON_NULL` test, and produces a pytest failure for the changed response. Reingesting identical records preserves a single document per event ID. An event ID identifies that incident and should be kept distinct from unrelated incidents.
+
+Each UTF-8 JSONL line is a history record with `event_id`, timezone-aware ISO 8601 `occurred_at`, `consumer`, `version`, `endpoint`, `component`, `field`, `event_type`, `description`, and `verification` (`confirmed` or `unconfirmed`). Set `constraint` for a confirmed assertion using `UTC_Z_SUFFIX`, `NON_NULL`, or `INTEGER_ONLY`. [Example history](examples/orders-api/history.jsonl)
+
+`ingest` sends history records to Hindsight. A custom check sends the endpoint and changed field names for Hindsight recall, then matches recalled source records to the supplied history. When a verified constraint applies, changed values and validated recalled evidence go to Groq. Only matching, verified assertions can run through the local pytest templates. Unconfirmed evidence stays advisory.
 
 ## How it works
 
@@ -89,11 +113,11 @@ Supported proposal rules are `UTC_Z_SUFFIX` (legacy literal-`Z` parsing), `NON_N
 
 ## Dataset and current limits
 
-RiverPay, the clients, and all incident and migration records are synthetic. This release checks bundled payment fixtures with a fixed schema and compatible rule set. Live memory needs reachable Hindsight. Groq receives changed values and recalled synthetic evidence when enabled. The Band adapter implements two mention commands and one predefined migration. Its local smoke tests use Band SDK test tools and mocked providers. Live Band delivery requires a configured agent and room.
+RiverPay, Northstar Orders, the demo clients, and the bundled records are synthetic. Custom responses must be top-level JSON objects and use a self-contained JSON Schema object. Checks apply to top-level changed fields and the consumer versions in recalled evidence. Retirement reconciliation is limited to the RiverPay demo. Live memory needs reachable Hindsight. The Band adapter implements two mention commands and one predefined migration. Its local smoke tests use Band SDK test tools and mocked providers. Live Band delivery requires a configured agent and room.
 
 ## Contributing
 
-Open an issue with the behavior you observed and reproduction steps, or send a focused pull request. Use synthetic fixtures and add a test for changed behavior. Run `python -m pytest`, `python scripts/smoke.py core`, and `python scripts/smoke.py band`. The `memory`, `e2e`, and `fallback` smoke modes use live Hindsight. The `e2e` mode also uses live Groq. The `e2e` and `fallback` checks expect the pre-migration baseline.
+Open an issue with the behavior you observed and reproduction steps, or send a focused pull request. Use synthetic fixtures and add a test for changed behavior. Run `python -m pytest` and `python scripts/smoke.py` for the local `core`, `custom`, and `band` checks. The `memory`, `e2e`, and `fallback` smoke modes use live Hindsight. The `e2e` mode also uses live Groq. The `e2e` and `fallback` checks expect the pre-migration baseline.
 
 ## License
 

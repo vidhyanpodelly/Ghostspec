@@ -2,7 +2,9 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from jsonschema import FormatChecker, validate
+from jsonschema import FormatChecker, ValidationError, validate
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 
 class Rule(StrEnum):
@@ -15,8 +17,14 @@ class MigrationRule(StrEnum):
     OFFSET_COMPATIBLE = "OFFSET_COMPATIBLE"
 
 
-def validate_response(response: Any, schema: dict[str, Any]) -> None:
-    validate(instance=response, schema=schema, format_checker=FormatChecker())
+def validate_response(response: Any, schema: dict[str, Any], *, local_only: bool = False) -> None:
+    options = {"registry": Registry()} if local_only else {}
+    try:
+        validate(instance=response, schema=schema, format_checker=FormatChecker(), **options)
+    except Unresolvable:
+        if not local_only:
+            raise
+        raise ValidationError("Could not resolve a schema reference. Use a self-contained JSON Schema.") from None
 
 
 def parse_legacy_timestamp(timestamp: str) -> datetime:

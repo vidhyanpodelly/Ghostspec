@@ -2,6 +2,7 @@ import asyncio
 from difflib import unified_diff
 import json
 import logging
+from pathlib import Path
 from typing import Annotated, Any
 
 from jsonschema import ValidationError
@@ -14,7 +15,11 @@ import typer
 from .contracts import validate_response
 from .demo import expected_reproduction, load_demo, reproduce_demo
 from .engine import Status, run_check
-from .memory import STAGE_BANKS, HistoryEvent, MemoryUnavailable, connect_memory, connect_memory_async, recall_evidence, seed_banks
+from .inputs import load_custom_inputs
+from .memory import (
+    STAGE_BANKS, HistoryEvent, MemoryUnavailable, connect_memory, connect_memory_async,
+    ingest_history, load_incident_history, recall_evidence, seed_banks, validate_custom_bank,
+)
 from .migration import MIGRATION, reset_migration as reset_migration_document
 
 
@@ -42,7 +47,7 @@ def _status(label: str, status: str, detail: str = "") -> None:
     console.print(Text.assemble((f"{label}: ", ""), (status, _STYLES.get(status, "")), (detail, "")))
 
 
-def _print_diff(before: dict[str, Any], after: dict[str, Any]) -> None:
+def _print_diff(before: dict[str, Any], after: dict[str, Any], title: str = "Synthetic payment responses") -> None:
     lines = unified_diff(
         json.dumps(before, indent=2).splitlines(),
         json.dumps(after, indent=2).splitlines(),
@@ -50,7 +55,7 @@ def _print_diff(before: dict[str, Any], after: dict[str, Any]) -> None:
         tofile="after.json",
         lineterm="",
     )
-    _heading("Synthetic payment responses")
+    _heading(title)
     console.print(Syntax("\n".join(lines), "diff"))
 
 
@@ -128,18 +133,18 @@ def _bank_for_stage(stage: int) -> str:
     return STAGE_BANKS[stage]
 
 
-def _print_evidence(events: tuple[HistoryEvent, ...]) -> None:
+def _print_evidence(events: tuple[HistoryEvent, ...], title: str = "Synthetic RiverPay evidence") -> None:
     if not events:
         console.print(Text("No historical evidence recalled.", style="dim"))
         return
-    table = Table(title="Synthetic RiverPay evidence", header_style="cyan", pad_edge=False)
+    table = Table(title=title, header_style="cyan", pad_edge=False)
     table.add_column("Document ID", style="bold cyan", no_wrap=True)
     table.add_column("Consumer", style="cyan")
     table.add_column("Date (UTC)", no_wrap=True)
     table.add_column("Verification", no_wrap=True)
     for event in events:
         table.add_row(
-            event.event_id, f"{event.consumer} v{event.version}",
+            Text(event.event_id), Text(f"{event.consumer} v{event.version}"),
             event.occurred_at.date().isoformat(),
             Text(event.verification, style="yellow" if event.verification == "unconfirmed" else "cyan"),
         )
@@ -147,10 +152,56 @@ def _print_evidence(events: tuple[HistoryEvent, ...]) -> None:
 
 
 @app.command()
-def check(stage: Annotated[int, typer.Option(help="Hindsight bank stage: 1, 5, or 20.")]) -> None:
+def ingest(
+    history: Annotated[Path, typer.Option(help="Incident history JSONL file.")],
+    bank: Annotated[str, typer.Option(help="Custom Hindsight bank.")],
+) -> None:
+    """Retain incident history in a custom bank without clearing it."""
+    try:
+        bank_id = validate_custom_bank(bank)
+        events = load_incident_history(history)
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from None
+    try:
+        with connect_memory() as client:
+            count = ingest_history(client, bank_id, events.values())
+    except MemoryUnavailable as error:
+        _status("Hindsight ingestion", "DEGRADED", f" ({error})")
+        raise typer.Exit(1) from None
+    console.print(Text(f"Hindsight confirmed {count} incident records in {bank_id}.", style="cyan"))
+
+
+@app.command()
+def check(
+    stage: Annotated[int | None, typer.Option(help="RiverPay Hindsight bank stage: 1, 5, or 20.")] = None,
+    before: Annotated[Path | None, typer.Option(help="Original JSON response for a custom check.")] = None,
+    after: Annotated[Path | None, typer.Option(help="Changed JSON response for a custom check.")] = None,
+    schema: Annotated[Path | None, typer.Option(help="JSON Schema for a custom check.")] = None,
+    history: Annotated[Path | None, typer.Option(help="Incident history JSONL for evidence validation.")] = None,
+    endpoint: Annotated[str | None, typer.Option(help="Exact endpoint as recorded in the incident history.")] = None,
+    bank: Annotated[str | None, typer.Option(help="Custom Hindsight bank to recall from.")] = None,
+) -> None:
     """Check a response change against recalled compatibility evidence."""
-    report = run_check(_bank_for_stage(stage))
-    _print_diff(report.before, report.after)
+    options = {"--before": before, "--after": after, "--schema": schema, "--history": history, "--endpoint": endpoint, "--bank": bank}
+    custom = any(value is not None for value in options.values())
+    if custom:
+        if stage is not None:
+            raise typer.BadParameter("--stage cannot be combined with custom input options.", param_hint="--stage")
+        missing = [name for name, value in options.items() if value is None]
+        if missing:
+            raise typer.BadParameter(f"Custom checks require the complete input set. Missing {', '.join(missing)}.")
+        try:
+            bank_id = validate_custom_bank(bank)
+            inputs = load_custom_inputs(before, after, schema, history, endpoint)
+        except ValueError as error:
+            raise typer.BadParameter(str(error)) from None
+        report = run_check(bank_id, custom=inputs)
+        _print_diff(report.before, report.after, f"API responses | {inputs.endpoint}")
+    else:
+        if stage is None:
+            raise typer.BadParameter("Choose --stage 1, 5, or 20, or supply all custom input options.")
+        report = run_check(_bank_for_stage(stage))
+        _print_diff(report.before, report.after)
     for fixture, error in report.schema_errors.items():
         _status(f"{fixture} schema validation", "FAIL" if error else "PASS", f" ({error})" if error else "")
 
@@ -161,7 +212,14 @@ def check(stage: Annotated[int, typer.Option(help="Hindsight bank stage: 1, 5, o
         if not report.memory_error:
             console.print("Hindsight health: OK")
         _status("Historical evidence", report.memory_level)
-        _print_evidence(report.evidence + ((report.migration,) if report.migration else ()))
+        evidence = report.evidence + ((report.migration,) if report.migration else ())
+        if custom:
+            _print_evidence(evidence, "Recalled compatibility evidence")
+            for event in report.evidence:
+                if event.verification == "unconfirmed":
+                    console.print(Text(f"Investigate {event.event_id} for {event.consumer} v{event.version}, field {event.field}.", style="yellow"))
+        else:
+            _print_evidence(evidence)
     elif not report.memory_error:
         console.print("Hindsight recall: not run")
     if report.migration:

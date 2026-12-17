@@ -11,7 +11,11 @@ from jsonschema import SchemaError, ValidationError
 
 from .contracts import validate_response
 from .demo import load_demo
-from .memory import EvidenceLevel, HistoryEvent, MemoryUnavailable, PAYMENTS_ENDPOINT, classify_evidence, connect_memory, recall_evidence
+from .inputs import CustomInputs
+from .memory import (
+    EvidenceLevel, HistoryEvent, MemoryUnavailable, PAYMENTS_ENDPOINT, classify_evidence,
+    connect_memory, recall_custom_evidence, recall_evidence, validate_custom_bank,
+)
 from .migration import MigrationEvent, ModernCheck, active_evidence, recall_migration
 from .reasoning import ProposedCheck, ReasoningResult, propose_checks
 from .regression import is_compatibility_failure, run_regression
@@ -87,10 +91,12 @@ def changed_fields(before: dict[str, Any], after: dict[str, Any]) -> dict[str, d
 def _test_response(
     fixture: str, response: dict[str, Any], schema: dict[str, Any],
     proposal: ProposedCheck | ModernCheck, directory: Path,
+    *, custom: bool = False,
 ) -> TestResult:
     path = directory / "test_regression.py"
     try:
-        process = run_regression(response, schema, proposal.constraint, proposal.field, artifact_dir=directory)
+        options = {"allow_missing_field": True} if custom else {}
+        process = run_regression(response, schema, proposal.constraint, proposal.field, artifact_dir=directory, **options)
     except (OSError, RuntimeError, ValueError) as error:
         return TestResult(fixture, path, Status.DEGRADED, error=str(error))
     if process.returncode == 0:
@@ -107,12 +113,19 @@ def run_check(
     *,
     groq_client: Groq | None = None,
     artifact_root: Path = Path(".ghostspec"),
+    custom: CustomInputs | None = None,
 ) -> CheckReport:
-    before, after, schema = load_demo()
+    if custom is None:
+        before, after, schema = load_demo()
+        endpoint = PAYMENTS_ENDPOINT
+    else:
+        bank_id = validate_custom_bank(bank_id)
+        before, after, schema = custom.before, custom.after, custom.schema
+        endpoint = custom.endpoint
     schema_errors = {}
     for fixture, response in (("before.json", before), ("after.json", after)):
         try:
-            validate_response(response, schema)
+            validate_response(response, schema, local_only=custom is not None)
         except (SchemaError, ValidationError) as error:
             schema_errors[fixture] = error.message
         else:
@@ -122,28 +135,38 @@ def run_check(
         return report
 
     report.changes = changed_fields(before, after)
+    if custom is not None and not report.changes:
+        return report
     history_available = False
     try:
         with connect_memory() as client:
-            _, report.evidence = recall_evidence(client, bank_id)
-            history_available = True
-            report.migration = recall_migration(client, bank_id)
+            if custom is not None:
+                report.memory_level, report.evidence = recall_custom_evidence(
+                    client, bank_id, endpoint, report.changes.keys(), custom.history,
+                )
+            else:
+                _, report.evidence = recall_evidence(client, bank_id)
+                history_available = True
+                report.migration = recall_migration(client, bank_id)
     except MemoryUnavailable as error:
         report.memory_error = str(error)
         if not history_available:
             return report
     evidence = active_evidence(report.evidence, report.migration) if report.migration else report.evidence
-    report.memory_level = classify_evidence(tuple(
-        event for event in evidence if event.field in report.changes
-    ))
-    report.reasoning = propose_checks(report.changes, evidence, PAYMENTS_ENDPOINT, client=groq_client)
+    if custom is None:
+        report.memory_level = classify_evidence(tuple(
+            event for event in evidence if event.field in report.changes
+        ))
+    if not report.migration and report.memory_level == EvidenceLevel.WARN:
+        report.compatibility = Status.WARN
+    if custom is not None and report.memory_level != EvidenceLevel.VERIFIED:
+        return report
+    report.reasoning = propose_checks(report.changes, evidence, endpoint, client=groq_client)
     proposals: tuple[ProposedCheck | ModernCheck, ...] = report.reasoning.checks
     migration = report.migration
     if migration and migration.endpoint == PAYMENTS_ENDPOINT and migration.field in report.changes:
         report.memory_level = EvidenceLevel.VERIFIED
         proposals += (ModernCheck(migration.field, migration.consumer, migration.version, (migration.event_id,)),)
-    if not migration and report.memory_level == EvidenceLevel.WARN:
-        report.compatibility = Status.WARN
     if not proposals:
         return report
 
@@ -157,8 +180,8 @@ def run_check(
     report.checks = tuple(
         CheckResult(
             proposal,
-            _test_response("before.json", before, schema, proposal, root / str(index) / "before"),
-            _test_response("after.json", after, schema, proposal, root / str(index) / "after"),
+            _test_response("before.json", before, schema, proposal, root / str(index) / "before", custom=custom is not None),
+            _test_response("after.json", after, schema, proposal, root / str(index) / "after", custom=custom is not None),
         )
         for index, proposal in enumerate(proposals, 1)
     )

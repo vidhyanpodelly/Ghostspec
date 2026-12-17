@@ -115,24 +115,38 @@ def smoke_fallback() -> int:
     return 0 if correct else 1
 
 
-def smoke_band() -> int:
-    print("Local Band adapter smoke with SDK test tools and mocked providers.", flush=True)
+def _local_pytest(*args: str) -> int:
     root = Path(__file__).resolve().parents[1]
     try:
         return subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "tests/test_band.py"],
+            [sys.executable, "-m", "pytest", "-q", *args],
             cwd=root, timeout=60, check=False,
         ).returncode
     except subprocess.TimeoutExpired:
-        print("Local Band adapter smoke timed out.")
+        print("Local pytest smoke timed out.")
         return 1
+
+
+def smoke_band() -> int:
+    print("Local Band adapter smoke with SDK test tools and mocked providers.", flush=True)
+    return _local_pytest("tests/test_band.py")
+
+
+def smoke_custom() -> int:
+    print("Local order API smoke with mocked providers and real regression subprocesses.", flush=True)
+    return _local_pytest("tests/test_custom_inputs.py", "-k", "order_example")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify GhostSpec against synthetic fixtures.")
-    modes = {"core": smoke_core, "memory": smoke_memory, "e2e": smoke_e2e, "fallback": smoke_fallback, "band": smoke_band}
-    parser.add_argument("mode", choices=modes)
+    modes = {
+        "core": smoke_core, "memory": smoke_memory, "e2e": smoke_e2e,
+        "fallback": smoke_fallback, "band": smoke_band, "custom": smoke_custom,
+    }
+    parser.add_argument("mode", nargs="?", choices=modes, help="Defaults to the local core, custom and Band checks.")
     args = parser.parse_args()
+    if args.mode is None:
+        return int(any((smoke_core(), smoke_custom(), smoke_band())))
     return modes[args.mode]()
 
 

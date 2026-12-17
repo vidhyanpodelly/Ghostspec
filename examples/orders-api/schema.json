@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "order_id": {"type": "string"},
+    "order_reference": {"type": ["string", "null"]}
+  },
+  "required": ["order_id", "order_reference"]
+}
