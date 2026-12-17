@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ghostspec"
+version = "0.1.0"
+description = "Detect API compatibility regressions that pass schema validation."
+requires-python = ">=3.12"
+dependencies = [
+    "typer",
+    "rich",
+    "pydantic",
+    "pytest",
+    "python-dotenv",
+    "jsonschema[format]",
+]
+
+[project.scripts]
+ghostspec = "ghostspec.cli:app"
+
+[tool.setuptools]
+packages = ["ghostspec", "ghostspec.fixtures"]
+package-dir = { "ghostspec.fixtures" = "fixtures" }
+
+[tool.setuptools.package-data]
+"ghostspec.fixtures" = ["*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,65 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from typing import Any
+
+from .contracts import Rule, validate_response
+
+
+_REGRESSION_TEST = """\
+import json
+from pathlib import Path
+
+from ghostspec.contracts import Rule, check_compatibility
+
+
+def test_compatibility():
+    data = json.loads(Path(__file__).with_name("case.json").read_text(encoding="utf-8"))
+    rule = Rule(data["rule"])
+    reason = check_compatibility(rule, data["response"][data["field"]])
+    assert reason is None, f"GhostSpec compatibility failure ({rule}): {reason}"
+"""
+
+
+def run_regression(
+    response: dict[str, Any],
+    schema: dict[str, Any],
+    rule: Rule,
+    field: str,
+    *,
+    timeout: float = 15,
+) -> subprocess.CompletedProcess[str]:
+    validate_response(response, schema)
+    rule = Rule(rule)
+    if not isinstance(response, dict) or not isinstance(field, str) or field not in response:
+        raise ValueError("Expected a field present in the response.")
+    data = json.dumps({"response": response, "rule": rule.value, "field": field}, allow_nan=False)
+
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
+    env.pop("PYTEST_PLUGINS", None)
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    env["PYTHONOPTIMIZE"] = ""
+    env["PYTHONIOENCODING"] = "utf-8"
+    with TemporaryDirectory(prefix="ghostspec-") as directory:
+        path = Path(directory)
+        (path / "test_regression.py").write_text(_REGRESSION_TEST, encoding="utf-8")
+        (path / "case.json").write_text(data, encoding="utf-8")
+        try:
+            return subprocess.run(
+                [
+                    sys.executable, "-m", "pytest", "-q", "--tb=short", "--color=no",
+                    "--noconftest", "test_regression.py",
+                ],
+                cwd=path,
+                env=env,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f"Regression pytest process timed out after {timeout} seconds.") from error

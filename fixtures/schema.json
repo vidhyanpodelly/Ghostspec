@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["payment_id", "created_at", "amount"],
+  "properties": {
+    "payment_id": {"type": "string"},
+    "created_at": {"type": "string", "format": "date-time"},
+    "amount": {"type": "integer"}
+  }
+}
