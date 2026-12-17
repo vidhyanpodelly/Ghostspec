@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,7 @@ def run_regression(
     field: str,
     *,
     timeout: float = 15,
+    artifact_dir: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     validate_response(response, schema)
     rule = Rule(rule)
@@ -44,7 +46,12 @@ def run_regression(
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     env["PYTHONOPTIMIZE"] = ""
     env["PYTHONIOENCODING"] = "utf-8"
-    with TemporaryDirectory(prefix="ghostspec-") as directory:
+    if artifact_dir is not None:
+        artifact_dir.mkdir(parents=True)
+    directory_context = (
+        nullcontext(artifact_dir) if artifact_dir is not None else TemporaryDirectory(prefix="ghostspec-")
+    )
+    with directory_context as directory:
         path = Path(directory)
         (path / "test_regression.py").write_text(_REGRESSION_TEST, encoding="utf-8")
         (path / "case.json").write_text(data, encoding="utf-8")
@@ -63,3 +70,10 @@ def run_regression(
             )
         except subprocess.TimeoutExpired as error:
             raise RuntimeError(f"Regression pytest process timed out after {timeout} seconds.") from error
+
+
+def is_compatibility_failure(result: subprocess.CompletedProcess[str], rule: Rule) -> bool:
+    return (
+        result.returncode == 1
+        and f"AssertionError: GhostSpec compatibility failure ({rule}):" in result.stdout
+    )

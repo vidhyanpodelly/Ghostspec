@@ -4,7 +4,7 @@ import subprocess
 from typing import Any
 
 from .contracts import Rule
-from .regression import run_regression
+from .regression import is_compatibility_failure, run_regression
 
 
 def load_demo() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -27,8 +27,4 @@ def reproduce_demo() -> tuple[subprocess.CompletedProcess[str], subprocess.Compl
 def expected_reproduction(
     before: subprocess.CompletedProcess[str], after: subprocess.CompletedProcess[str]
 ) -> bool:
-    return (
-        before.returncode == 0
-        and after.returncode == 1
-        and "AssertionError: GhostSpec compatibility failure (UTC_Z_SUFFIX):" in after.stdout
-    )
+    return before.returncode == 0 and is_compatibility_failure(after, Rule.UTC_Z_SUFFIX)

@@ -14,6 +14,8 @@ dependencies = [
     "pytest",
     "python-dotenv",
     "jsonschema[format]",
+    "hindsight-client>=1.3.2,<2",
+    "groq>=1.7,<2",
 ]
 
 [project.scripts]
@@ -24,7 +26,7 @@ packages = ["ghostspec", "ghostspec.fixtures"]
 package-dir = { "ghostspec.fixtures" = "fixtures" }
 
 [tool.setuptools.package-data]
-"ghostspec.fixtures" = ["*.json"]
+"ghostspec.fixtures" = ["*.json", "*.jsonl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
