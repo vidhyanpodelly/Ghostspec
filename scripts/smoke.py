@@ -1,4 +1,7 @@
 import argparse
+from pathlib import Path
+import subprocess
+import sys
 from time import sleep
 
 from groq import Groq
@@ -112,9 +115,22 @@ def smoke_fallback() -> int:
     return 0 if correct else 1
 
 
+def smoke_band() -> int:
+    print("Local Band adapter smoke with SDK test tools and mocked providers.", flush=True)
+    root = Path(__file__).resolve().parents[1]
+    try:
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "tests/test_band.py"],
+            cwd=root, timeout=60, check=False,
+        ).returncode
+    except subprocess.TimeoutExpired:
+        print("Local Band adapter smoke timed out.")
+        return 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify GhostSpec against synthetic fixtures.")
-    modes = {"core": smoke_core, "memory": smoke_memory, "e2e": smoke_e2e, "fallback": smoke_fallback}
+    modes = {"core": smoke_core, "memory": smoke_memory, "e2e": smoke_e2e, "fallback": smoke_fallback, "band": smoke_band}
     parser.add_argument("mode", choices=modes)
     args = parser.parse_args()
     return modes[args.mode]()

@@ -7,19 +7,19 @@ import sys
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from .contracts import Rule, validate_response
+from .contracts import MigrationRule, Rule, validate_response
 
 
 _REGRESSION_TEST = """\
 import json
 from pathlib import Path
 
-from ghostspec.contracts import Rule, check_compatibility
+from ghostspec.contracts import check_compatibility
 
 
 def test_compatibility():
     data = json.loads(Path(__file__).with_name("case.json").read_text(encoding="utf-8"))
-    rule = Rule(data["rule"])
+    rule = data["rule"]
     reason = check_compatibility(rule, data["response"][data["field"]])
     assert reason is None, f"GhostSpec compatibility failure ({rule}): {reason}"
 """
@@ -28,14 +28,14 @@ def test_compatibility():
 def run_regression(
     response: dict[str, Any],
     schema: dict[str, Any],
-    rule: Rule,
+    rule: Rule | MigrationRule,
     field: str,
     *,
     timeout: float = 15,
     artifact_dir: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     validate_response(response, schema)
-    rule = Rule(rule)
+    rule = MigrationRule(rule) if rule == MigrationRule.OFFSET_COMPATIBLE else Rule(rule)
     if not isinstance(response, dict) or not isinstance(field, str) or field not in response:
         raise ValueError("Expected a field present in the response.")
     data = json.dumps({"response": response, "rule": rule.value, "field": field}, allow_nan=False)
@@ -72,7 +72,7 @@ def run_regression(
             raise RuntimeError(f"Regression pytest process timed out after {timeout} seconds.") from error
 
 
-def is_compatibility_failure(result: subprocess.CompletedProcess[str], rule: Rule) -> bool:
+def is_compatibility_failure(result: subprocess.CompletedProcess[str], rule: Rule | MigrationRule) -> bool:
     return (
         result.returncode == 1
         and f"AssertionError: GhostSpec compatibility failure ({rule}):" in result.stdout

@@ -1,5 +1,5 @@
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import aclosing, asynccontextmanager, contextmanager
 from enum import StrEnum
 from importlib.resources import files
 import os
@@ -15,8 +15,9 @@ from pydantic import AwareDatetime, BaseModel, ValidationError
 from .contracts import Rule
 
 
-STAGE_BANKS = {1: "ghostspec-cold", 5: "ghostspec-warm", 20: "ghostspec-mature"}
-_BANK_SIZES = {"ghostspec-cold": 0, "ghostspec-warm": 4, "ghostspec-mature": 19}
+MATURE_BANK = "ghostspec-mature"
+STAGE_BANKS = {1: "ghostspec-cold", 5: "ghostspec-warm", 20: MATURE_BANK}
+_BANK_SIZES = {"ghostspec-cold": 0, "ghostspec-warm": 4, MATURE_BANK: 19}
 _HISTORY_TAG = "riverpay-synthetic"
 PAYMENTS_ENDPOINT = "GET /v1/payments/{payment_id}"
 _LEGACY_CONSUMER = "AtlasPay Android"
@@ -56,8 +57,7 @@ class MemoryUnavailable(RuntimeError):
     """A safe-to-display explanation of a Hindsight failure."""
 
 
-@contextmanager
-def connect_memory() -> Iterator[Hindsight]:
+def _memory_client() -> Hindsight:
     env_file = find_dotenv(usecwd=True)
     if env_file:
         load_dotenv(env_file)
@@ -65,14 +65,31 @@ def connect_memory() -> Iterator[Hindsight]:
     key = os.getenv("HINDSIGHT_API_KEY", "").strip()
     if not url or not key:
         raise MemoryUnavailable("Set HINDSIGHT_API_URL and HINDSIGHT_API_KEY for live Hindsight.")
+    return Hindsight(base_url=url, api_key=key, timeout=45, max_attempts=2)
+
+
+@contextmanager
+def _memory_errors() -> Iterator[None]:
     try:
-        with Hindsight(base_url=url, api_key=key, timeout=45, max_attempts=2) as client:
-            yield client
+        yield
     except ApiException as error:
         status = f" (HTTP {error.status})" if isinstance(error.status, int) and error.status else ""
         raise MemoryUnavailable(f"Hindsight request failed{status}.") from None
     except (ClientError, OSError, ValidationError, ValueError):
         raise MemoryUnavailable("Hindsight connection or response failed.") from None
+
+
+@contextmanager
+def connect_memory() -> Iterator[Hindsight]:
+    with _memory_errors(), _memory_client() as client:
+        yield client
+
+
+@asynccontextmanager
+async def connect_memory_async() -> AsyncIterator[Hindsight]:
+    with _memory_errors():
+        async with aclosing(_memory_client()) as client:
+            yield client
 
 
 def load_history() -> dict[str, HistoryEvent]:
@@ -86,7 +103,7 @@ def load_history() -> dict[str, HistoryEvent]:
     return history
 
 
-def _retain_item(event: HistoryEvent) -> dict:
+def history_retain_item(event: HistoryEvent) -> dict:
     return {
         "document_id": event.event_id,
         "timestamp": event.occurred_at,
@@ -112,7 +129,7 @@ def seed_banks(client: Hindsight) -> dict[str, int]:
     for bank_id, size in _BANK_SIZES.items():
         client.create_bank(bank_id=bank_id, retain_extraction_mode="verbatim")
         if size:
-            items = [_retain_item(event) for event in events[:size]]
+            items = [history_retain_item(event) for event in events[:size]]
             retained = client.retain_batch(bank_id=bank_id, items=items)
             if not retained.success or retained.items_count != size:
                 raise MemoryUnavailable(f"Hindsight did not retain all events for {bank_id}.")

@@ -12,6 +12,7 @@ from jsonschema import SchemaError, ValidationError
 from .contracts import validate_response
 from .demo import load_demo
 from .memory import EvidenceLevel, HistoryEvent, MemoryUnavailable, PAYMENTS_ENDPOINT, classify_evidence, connect_memory, recall_evidence
+from .migration import MigrationEvent, ModernCheck, active_evidence, recall_migration
 from .reasoning import ProposedCheck, ReasoningResult, propose_checks
 from .regression import is_compatibility_failure, run_regression
 
@@ -35,7 +36,7 @@ class TestResult:
 
 @dataclass(frozen=True)
 class CheckResult:
-    proposal: ProposedCheck
+    proposal: ProposedCheck | ModernCheck
     before: TestResult
     after: TestResult
 
@@ -50,6 +51,7 @@ class CheckReport:
     evidence: tuple[HistoryEvent, ...] = ()
     memory_level: EvidenceLevel | None = None
     memory_error: str | None = None
+    migration: MigrationEvent | None = None
     reasoning: ReasoningResult | None = None
     checks: tuple[CheckResult, ...] = ()
     compatibility: Status = Status.UNKNOWN
@@ -83,7 +85,8 @@ def changed_fields(before: dict[str, Any], after: dict[str, Any]) -> dict[str, d
 
 
 def _test_response(
-    fixture: str, response: dict[str, Any], schema: dict[str, Any], proposal: ProposedCheck, directory: Path,
+    fixture: str, response: dict[str, Any], schema: dict[str, Any],
+    proposal: ProposedCheck | ModernCheck, directory: Path,
 ) -> TestResult:
     path = directory / "test_regression.py"
     try:
@@ -119,19 +122,29 @@ def run_check(
         return report
 
     report.changes = changed_fields(before, after)
+    history_available = False
     try:
         with connect_memory() as client:
             _, report.evidence = recall_evidence(client, bank_id)
+            history_available = True
+            report.migration = recall_migration(client, bank_id)
     except MemoryUnavailable as error:
         report.memory_error = str(error)
-        return report
+        if not history_available:
+            return report
+    evidence = active_evidence(report.evidence, report.migration) if report.migration else report.evidence
     report.memory_level = classify_evidence(tuple(
-        event for event in report.evidence if event.field in report.changes
+        event for event in evidence if event.field in report.changes
     ))
-    report.reasoning = propose_checks(report.changes, report.evidence, PAYMENTS_ENDPOINT, client=groq_client)
-    if report.memory_level == EvidenceLevel.WARN:
+    report.reasoning = propose_checks(report.changes, evidence, PAYMENTS_ENDPOINT, client=groq_client)
+    proposals: tuple[ProposedCheck | ModernCheck, ...] = report.reasoning.checks
+    migration = report.migration
+    if migration and migration.endpoint == PAYMENTS_ENDPOINT and migration.field in report.changes:
+        report.memory_level = EvidenceLevel.VERIFIED
+        proposals += (ModernCheck(migration.field, migration.consumer, migration.version, (migration.event_id,)),)
+    if not migration and report.memory_level == EvidenceLevel.WARN:
         report.compatibility = Status.WARN
-    if not report.reasoning.checks:
+    if not proposals:
         return report
 
     try:
@@ -147,11 +160,11 @@ def run_check(
             _test_response("before.json", before, schema, proposal, root / str(index) / "before"),
             _test_response("after.json", after, schema, proposal, root / str(index) / "after"),
         )
-        for index, proposal in enumerate(report.reasoning.checks, 1)
+        for index, proposal in enumerate(proposals, 1)
     )
     statuses = {result.after.status for result in report.checks}
     if Status.FAIL in statuses:
         report.compatibility = Status.FAIL
-    elif statuses == {Status.PASS}:
+    elif statuses == {Status.PASS} and all(result.before.status == Status.PASS for result in report.checks):
         report.compatibility = Status.PASS
     return report
